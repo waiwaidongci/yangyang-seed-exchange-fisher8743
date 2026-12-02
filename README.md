@@ -18,9 +18,9 @@ curl --fail http://127.0.0.1:18302/api/workflow
 
 | 用户 | 角色权限 |
 |---|---|
-| analyst | 导入观测、提交计算、浏览并下载已发布产物 |
-| reviewer | 审核门槛、记录最终结论、读取审计、下载已发布产物 |
-| reader | 查看观测、运行摘要和已发布产物 |
+| analyst | 导入观测、提交计算、浏览并下载已发布产物；开班登记代判纸签 |
+| reviewer | 审核门槛、记录最终结论、读取审计、下载已发布产物；处理投诉、交回执与盲复核 |
+| reader | 查看观测、运行摘要和已发布产物；回读抽查区间 |
 
 ## 按班次交接
 
@@ -42,6 +42,8 @@ curl --fail http://127.0.0.1:18302/api/auth/login \
 
 后续请求需提供 `Authorization: Bearer <access_token>`。读接口使用 `limit`、`offset` 分页。数据名称在同一工程内唯一，重复上传相同内容返回同一批次 ID。
 
+代判抽查与盲复核的班次流程见下方「代判抽查与盲复核」。
+
 ## 容量约束交接
 
 审批通过后，`GET /api/runs/{id}/release/label-checklist?capacity=5` 生成本班次计划。
@@ -52,6 +54,30 @@ curl --fail http://127.0.0.1:18302/api/auth/login \
 容量单位是一次工具准备时间块。两张需要同一把划线尺的测量卡可以共用一次工具准备，入选卡也不得多于本班可办理的容量。组合从通过摊位检验的候选字段里，以留出平衡准确率超出 0.5 的合计收益排序，并结算各工具准备块数。输出纸签复测动作、待人工复查字段和本班省略字段。
 
 样本来自十二个模拟摊位。颜色对比、剩余可写宽度与马克笔晕染不同程度地影响历史验收。可核对组内/组间平方和、摊位隔离、恒定字段和共享工具只结算一次。
+
+## 代判抽查与盲复核
+
+验收台要知道代判放行的纸签里有多少本该返写。每个摊位在开班时定好一个抽样概率，`POST /api/audit/shifts` 记录该概率并固定抽样种子；之后每张代判纸签用 `POST /api/audit/items` 登记，按该概率独立抽取，抽中就留一张盲复核单。
+
+| 动作 | 路由 | 说明 |
+|---|---|---|
+| 开班 | `POST /api/audit/shifts` | `desk` 与 `sampling_rate`（0–1），概率随班固定 |
+| 登记代判 | `POST /api/audit/items` | `shift_id`、`item_ref`、`proxy_verdict`；抽中即生成盲复核单 |
+| 投诉 | `POST /api/audit/items/{id}/complaint` | 照常看代判结论，记一条投诉单与查看确认 |
+| 看过结论 | `POST /api/audit/items/{id}/view` | 复核人确认已看过代判结论 |
+| 领取盲复核 | `POST /api/audit/slips/{id}/claim` | 领取因改派而暂时无人持有的盲复核单 |
+| 交回执 | `POST /api/audit/slips/{id}/receipt` | 带 `Idempotency-Key`，重试不重复计入 |
+| 回读错放率 | `GET /api/audit/reading?shift_id=&desk=` | 分别返回放行与返写层的加权区间 |
+
+规则：
+
+- **投诉照常看结论。** 记投诉即写入一条 `complaint` 来源的查看确认。
+- **两单撞上时。** 若持有盲复核单的复核人已看过结论，投诉照常办理，盲复核单改派给另一位未看过结论的复核人；原抽中纸签照算，权重不变。
+- **查看与回执并发。** 二者共享一条确认日志，按日志中的确认先后认定是否看过，而不按到达时间。回执在查看之后确认的盲复核结果视为已污染：仍记入日志但不结算，盲复核单改派他人。
+- **回执重试不重复计入。** 同一 `Idempotency-Key` 返回同一确认，不新增记录。
+- **加权。** 每张抽中纸签按开班概率的倒数加权（`1/p`）。未结清纸签全部计入上界；结清后仅“放行层中确认应返写”的权重抬高下界，其余结清项只会因不再未决而不再抬高上界。放行层与返写层分别给出 `lower`/`upper` 两个错放率下、上界。
+
+`sampling_rate` 为 0 时本班不抽签，`reading` 的区间为空（`lower`/`upper` 为 `null`）。抽取由固定种子对 `item_ref` 做确定性哈希，可重放同一班次。
 
 ## 观测与算法
 
@@ -72,10 +98,11 @@ curl --fail http://127.0.0.1:18302/api/auth/login \
 
 ## 源码
 
-- `backend/src/domain/` 定义观测、算法、复核门槛和样本。
-- `backend/src/routes/`、`schemas/`、`services/`、`models/` 分别处理 HTTP、数据结构、业务和查询。
+- `backend/src/domain/` 定义观测、算法、复核门槛和样本；`audit.py` 定义抽查加权与错放率区间。
+- `backend/src/routes/`、`schemas/`、`services/`、`models/` 分别处理 HTTP、数据结构、业务和查询。代判抽查使用 `audit.py` 系列模块，`models/audit_store.py` 与 `models/audit.py`（审计事件）分开。
 - `backend/src/worker.py` 执行后台任务。PostgreSQL 保存队列和领取租约，Redis 加速唤醒并执行请求配额。
-- `backend/migrations/` 保存数据库约束。角色、作业状态及审核枚举同时见 `backend/src/enums.py`。
+- `backend/migrations/` 保存数据库约束。角色、作业状态及审核枚举同时见 `backend/src/enums.py`；`002_audit_sampling.sql` 定义抽查表、确认日志及幂等唯一索引。
+- `backend/tests/` 提供针对嵌入式 PostgreSQL 的接口级测试（`pytest`）。
 
 本地开发使用 Python 3.11.2，容器构建时验证补丁版本。安装 `backend/requirements.txt` 并设置 `DATABASE_URL`、`REDIS_URL`、`JWT_SECRET` 后，在 `backend/` 执行 `uvicorn src.app:app` 及 `python -m src.worker`。也可以直接通过 Compose 验证完整工作流。
 

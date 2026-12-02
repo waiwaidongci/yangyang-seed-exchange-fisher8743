@@ -17,3 +17,18 @@ class RunState(StrEnum):
 class Verdict(StrEnum):
     APPROVE = "approve"
     REJECT = "reject"
+
+
+class ProxyVerdict(StrEnum):
+    RELEASE = "release"
+    REWRITE = "rewrite"
+
+
+class SlipKind(StrEnum):
+    BLIND = "blind"
+    COMPLAINT = "complaint"
+
+
+class SlipStatus(StrEnum):
+    OPEN = "open"
+    SETTLED = "settled"

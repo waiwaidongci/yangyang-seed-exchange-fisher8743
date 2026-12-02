@@ -13,7 +13,7 @@ from src.enums import Role
 from src.errors import configure_errors
 from src.middleware import limit_body, request_context
 from src.models import audit
-from src.routes import auth, datasets, reviews, runs
+from src.routes import audit, auth, datasets, reviews, runs
 from src.security import require
 
 
@@ -39,7 +39,7 @@ app = FastAPI(title=contract.TITLE, description=contract.WORKFLOW, version="1.0.
 configure_errors(app)
 app.middleware("http")(limit_body)
 app.middleware("http")(request_context)
-for router in (auth.router, datasets.router, runs.router, reviews.router):
+for router in (auth.router, datasets.router, runs.router, reviews.router, audit.router):
     app.include_router(router, prefix="/api")
 
 
@@ -60,6 +60,18 @@ def workflow():
         "observation": contract.Observation.model_json_schema(),
         "parameters": contract.Parameters.model_json_schema(),
         "handoff_rule": decision.RULE, "handoff_route": "/api/runs/{run_id}/release/label-checklist",
+        "audit_sampling": {
+            "route": "/api/audit",
+            "desk_limit": 32,
+            "sampling_rate": "0 < rate <= 1, fixed when the shift opens",
+            "weighting": "inverse_sampling_probability",
+            "target": "proxy_release_should_have_been_rewrite",
+            "reading_route": "/api/audit/reading?shift_id=&desk=",
+            "collision": "A blind slip held by a reviewer who already confirmed seeing the verdict "
+                         "is reassigned to a different reviewer; the original draw still counts.",
+            "ordering": "Views and receipts share one confirmation log; exposure follows log order.",
+            "retry": "A receipt retried with the same Idempotency-Key counts once.",
+        },
     }
 
 
